@@ -1,11 +1,12 @@
 # =============================================================================
 # Author: Haodong Tian
-# Description: Assess CLD prediction without winsorization while retaining
-#              the main cohort and the six MRI features selected in the main
-#              analysis.
+# Description: Repeat incident-disease Cox associations and fixed-panel CLD
+#              prediction without winsorization (Supplementary Fig. S5),
+#              retaining the main cohort and feature panel.
 # Inputs: Main merged.rds, original contrast-specific radiomics CSVs, prepared
 #         clinical/follow-up inputs and sec2_lasso_selected_new.rds.
-# Outputs: Fixed-six-feature CLD predictions and metrics under Revision_Epi_3_noWinsor/.
+# Outputs: Cox results/counts and fixed-six-feature CLD predictions/metrics under
+#          Revision_Epi_3_noWinsor/ in the private working directory.
 # Note: Comments and sensitive paths have been cleaned for journal code review.
 # =============================================================================
 
@@ -13,7 +14,8 @@
 ## Step 0: Import the shared functions and set local directories.
 ## Step 1: Read the original, un-winsorized radiomic features.
 ## Step 2: Replace feature values while keeping the cohort and feature panel fixed.
-## Step 3: Repeat CLD prediction using the main six-feature selection.
+## Step 3: Repeat minimal, augmented and full Cox models (Fig. S5a).
+## Step 4: Repeat CLD prediction using the main six-feature selection (Fig. S5b).
 
 
 ### Step 0: Shared functions and directories ----------------------------------
@@ -58,8 +60,35 @@ stopifnot(nrow(merged) == nrow(merged_winsor), identical(names(merged), names(me
   ..fixed_mri_features]))
 
 
-### Step 3: Repeat the fixed-feature CLD prediction ---------------------------
+### Step 3: Non-winsorized incident-disease associations (Fig. S5a) ------------
 with(prepare_incident_data(merged, work_dir), {
+  # Use the same endpoints, covariates and per-SD scaling as the main Cox analysis.
+  res_minimal <- list()
+  res_augmented <- list()
+  res_full <- list()
+  for (d in diseases) {
+    res_minimal[[d]] <- run_single_cox(DT, d, clin_minimal, feat_names)
+    res_minimal[[d]][, p_FDR := p.adjust(p, method = "BH")]
+    res_augmented[[d]] <- run_single_cox(DT, d, clin_augmented[[d]], feat_names)
+    res_augmented[[d]][, p_FDR := p.adjust(p, method = "BH")]
+    res_full[[d]] <- run_single_cox(DT, d, clin_full[[d]], feat_names)
+    res_full[[d]][, p_FDR := p.adjust(p, method = "BH")]
+  }
+  all_res <- rbindlist(lapply(seq_along(diseases), function(i) {
+    d <- diseases[i]
+    lab <- disease_labels[i]
+    rbind(
+      res_minimal[[d]][, .(Disease = lab, Model = "Minimal", Feature, N, N_event, HR, LCL, UCL, p, p_FDR)],
+      res_augmented[[d]][, .(Disease = lab, Model = "Augmented", Feature, N, N_event, HR, LCL, UCL, p, p_FDR)],
+      res_full[[d]][, .(Disease = lab, Model = "Full", Feature, N, N_event, HR, LCL, UCL, p, p_FDR)]
+    )
+  }))
+  bar_dat <- all_res[, .(N_sig = sum(p_FDR < 0.05, na.rm = TRUE)), by = .(Disease, Model)]
+  saveRDS(all_res, file.path(noWinsor_output_dir, "sec1_coxph_all_noWinsor.rds"))
+  saveRDS(bar_dat, file.path(noWinsor_output_dir, "sec1_coxph_signal_counts_noWinsor.rds"))
+
+
+  ### Step 4: Fixed-six-feature CLD prediction (Fig. S5b) -----------------------
   d <- "Chronic_Liver_Disease_updated_v2"
   # Reuse the main analysis selection; LASSO is not rerun for this comparison.
   fixed_lasso <- as.data.table(readRDS(file.path(epi_dir, "sec2_lasso_selected_new.rds")))

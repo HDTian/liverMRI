@@ -2,7 +2,7 @@
 # Author: Haodong Tian
 # Description: Fit incident-disease Cox models, select MRI features with
 #              LASSO, and evaluate five-fold prediction for CAD, T2D and
-#              CLD.
+#              CLD (Fig. 2g-i; Incident disease analysis Methods).
 # Inputs: merged.rds, clinical_dat.rds, liver_dat.rds and surv_dat.rds in LIVER_MRI_WORKDIR.
 # Outputs: Single-feature Cox results, selected MRI features, pooled predictions, prediction
 #          metrics and AUROC differences.
@@ -12,9 +12,9 @@
 ## Pipeline overview:
 ## Step 0: Load packages and define the shared model functions.
 ## Step 1: Prepare follow-up, standardized features and covariates.
-## Step 2: Fit minimal, augmented and fully adjusted Cox models.
-## Step 3: Select MRI features with full-cohort LASSO.
-## Step 4: Refit Cox models in training folds and summarize held-out predictions.
+## Step 2: Fit minimal, augmented and full Cox models (Fig. 2g; Fig. S4).
+## Step 3: Select MRI features with full-cohort LASSO (Fig. 2h).
+## Step 4: Evaluate fixed-panel prediction and paired AUROC differences (Fig. 2i).
 
 
 ### Step 0: Packages and shared model functions -------------------------------
@@ -168,6 +168,7 @@ get_delta_auroc <- function(pool1, pool2, t_horizon = c(1, 3, 5), n_boot = 1000)
 
 ### Step 1: Prepare the model inputs ------------------------------------------
 prepare_incident_data <- function(merged, work_dir) {
+  DT <- copy(as.data.table(merged))
   surv_dat <- as.data.table(readRDS(file.path(work_dir, "surv_dat.rds")))
   if ("sex_Male" %in% names(DT))
     DT[, sex_Male := NULL]
@@ -178,9 +179,9 @@ prepare_incident_data <- function(merged, work_dir) {
   feat_names <- setdiff(names(DT), c("ID", "sex_Female", "sex_Male", "age", "BMI", "age_c", "age2_c"))
   DT <- merge(DT, surv_dat[, .SD, .SDcols = c("ID", grep("fu_i2_|prev_i2_|inc_i2_", names(surv_dat), value = TRUE))],
     by = "ID")
-  clinical_dat <- readRDS(file.path(work_dir, "clinical_dat.rds"))
+  clinical_dat <- as.data.table(readRDS(file.path(work_dir, "clinical_dat.rds")))
   DT <- merge(DT, clinical_dat, by = "ID", all.x = TRUE)
-  liver_dat <- readRDS(file.path(work_dir, "liver_dat.rds"))
+  liver_dat <- as.data.table(readRDS(file.path(work_dir, "liver_dat.rds")))
   names(liver_dat) <- c("ID", "liver_fat", "liver_iron", "liver_volume")
   DT <- merge(DT, liver_dat[, .(ID, liver_fat, liver_iron, liver_volume)], by = "ID", all.x = TRUE)
   # Standardize MRI features for the reported per-SD analyses.
@@ -220,7 +221,7 @@ if (sys.nframe() == 0L) {
   work_dir <- normalizePath(required_path("LIVER_MRI_WORKDIR"), mustWork = TRUE)
   merged <- readRDS(file.path(work_dir, "merged.rds"))
   with(prepare_incident_data(merged, work_dir), {
-    ## Step 2: Single-feature Cox associations ------------------------------------
+    ## Step 2: Single-feature Cox associations (Fig. 2g; Fig. S4) -----------------
     res_minimal <- list()
     res_augmented <- list()
     res_full <- list()
@@ -246,13 +247,17 @@ if (sys.nframe() == 0L) {
     all_res <- rbindlist(lapply(seq_along(diseases), function(i) {
       d <- diseases[i]
       lab <- disease_labels[i]
-      rbind(res_minimal[[d]][, .(Disease = lab, Model = "Minimal", Feature, N, HR, LCL, UCL, p, p_FDR)],
-        res_augmented[[d]][, .(Disease = lab, Model = "Augmented", Feature, N, HR, LCL, UCL, p, p_FDR)],
-        res_full[[d]][, .(Disease = lab, Model = "Full", Feature, N, HR, LCL, UCL, p, p_FDR)])
+      rbind(res_minimal[[d]][, .(Disease = lab, Model = "Minimal", Feature, N, N_event, HR, LCL, UCL, p, p_FDR)],
+        res_augmented[[d]][, .(Disease = lab, Model = "Augmented", Feature, N, N_event, HR, LCL, UCL, p, p_FDR)],
+        res_full[[d]][, .(Disease = lab, Model = "Full", Feature, N, N_event, HR, LCL, UCL, p, p_FDR)])
     }))
     saveRDS(all_res, file = file.path(work_dir, "sec1_coxph_all.rds"))
 
-    ## Step 3: Full-cohort LASSO selection -----------------------------------------
+    # Fig. 2g: count significant radiomic features within each endpoint/model.
+    bar_dat <- all_res[, .(N_sig = sum(p_FDR < 0.05, na.rm = TRUE)), by = .(Disease, Model)]
+    saveRDS(bar_dat, file.path(work_dir, "sec1_coxph_signal_counts.rds"))
+
+    ## Step 3: Full-cohort LASSO selection (Fig. 2h) -------------------------------
     # Keep the selected MRI features fixed for the subsequent prediction folds.
     lasso_res <- list()
     for (i in seq_along(diseases)) {
@@ -274,21 +279,27 @@ if (sys.nframe() == 0L) {
     saveRDS(lasso_selected, file = file.path(work_dir, "sec2_lasso_selected_new.rds"))
     print(lasso_selected)
 
-    ## Step 4: Compare the prediction models --------------------------------------
+    # Fig. 2h: link the CLD augmented/full Cox estimates to LASSO-selected features.
+    cld_volcano <- copy(all_res[Disease == "CLD" & Model %in% c("Augmented", "Full")])
+    cld_volcano[, logHR := log(HR)]
+    cld_volcano[, negLog10FDR := -log10(p_FDR)]
+    cld_volcano[, LASSO_selected := Feature %in% lasso_selected[Disease == "CLD" & !is.na(Feature), Feature]]
+    saveRDS(cld_volcano, file.path(work_dir, "sec2_CLD_Cox_LASSO.rds"))
+
+    ## Step 4: Prediction and incremental AUROC (Fig. 2i) --------------------------
     # A: clinical covariates; B: A + liver fat/iron/volume; C: B + selected MRI features.
     pred_models <- lapply(seq_along(diseases), function(i) {
       d <- diseases[i]
       lab <- disease_labels[i]
-      aug <- clin_num[[d]]
-      aug_fi <- c(aug, "liver_fat", "liver_iron", "liver_volume")
       sel_mri <- lasso_selected[Disease == lab & !is.na(Feature), Feature]
-      aug_fi_mri <- c(clin_num[[d]], sel_mri)
       aug_no_fi <- setdiff(clin_num[[d]], c("liver_fat", "liver_iron", "liver_volume"))
       list(A = aug_no_fi, B = clin_num[[d]], C = c(clin_num[[d]], sel_mri))
     })
     names(pred_models) <- disease_labels
 
     # Pool held-out predictions and summarize the discrimination metrics.
+    # Selection used the full cohort, so these exploratory estimates are conditional
+    # on that fixed panel and may overestimate performance, as noted in the Methods.
     pred_pool <- list()
     pred_summary <- list()
     for (i in seq_along(diseases)) {
@@ -312,7 +323,8 @@ if (sys.nframe() == 0L) {
     final_pred[, AUROC_5yr_fmt := sprintf("%.3f (%.3f, %.3f)", AUROC_5yr, AUROC_5yr_lo, AUROC_5yr_hi)]
     saveRDS(final_pred, file = file.path(work_dir, "sec3_pred_summary_new.rds"))
 
-    # Compare models B and C with the clinical reference model A.
+    # B versus A: adding conventional liver MRI measures.
+    # C versus B: incremental value of the selected radiomic panel.
     delta_summary <- rbindlist(lapply(disease_labels, function(lab) {
       rbindlist(list(cbind(data.table(Disease = lab, Scenario = "B"), get_delta_auroc(pred_pool[[lab]][["A"]],
         pred_pool[[lab]][["B"]])), cbind(data.table(Disease = lab, Scenario = "C"), get_delta_auroc(pred_pool[[lab]][["B"]],

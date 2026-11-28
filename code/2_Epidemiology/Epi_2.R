@@ -1,22 +1,23 @@
 # =============================================================================
 # Author: Haodong Tian
-# Description: Estimate associations of liver MRI features with clinical
-#              traits, plasma proteins and NMR metabolites, including
-#              adjustment sensitivities.
+# Description: Relate radiomics to conventional liver MRI measures and
+#              cardiometabolic traits, proteins and metabolites (Fig. 2c-f;
+#              Supplementary Figs. S2-S3).
 # Inputs: Prepared cohort, clinical, liver, follow-up, protein and metabolite RDS tables in
 #         LIVER_MRI_WORKDIR; see README.md for column definitions.
-# Outputs: Association tables for clinical traits, proteins and metabolites, plus the WHR
-#          sensitivity results.
+# Outputs: Liver MRI comparison plots, association tables, protein/NMR summaries,
+#          and BMI-versus-WHR comparisons in the private working directory.
 # Note: Comments and sensitive paths have been cleaned for journal code review.
 # =============================================================================
 
 ## Pipeline overview:
 ## Step 0: Set the private working directory and load packages.
 ## Step 1: Join the prepared cohort and clinical traits.
-## Step 2: Estimate clinical-trait associations.
-## Step 3: Estimate protein associations with and without liver-fat adjustment.
-## Step 4: Estimate NMR associations with and without liver-fat adjustment.
-## Step 5: Repeat clinical-trait associations using WHR instead of BMI.
+## Step 2: Compare radiomics with conventional liver volume and fat (Fig. 2c-d).
+## Step 3: Estimate clinical-trait associations (Fig. 2e).
+## Step 4: Estimate protein associations, then adjust for liver fat (Fig. 2f; Fig. S3).
+## Step 5: Estimate NMR associations, with/without liver-fat adjustment (Fig. S3).
+## Step 6: Compare BMI- and WHR-adjusted clinical associations (Fig. S2).
 
 
 ### Step 0: Working directory and packages ------------------------------------
@@ -55,7 +56,31 @@ variable_names <- c("liver_fat", "liver_iron", "liver_volume", "LDL_C", "HDL_C",
   "SBP", "DBP", "CAD", "T2D")
 liver_features <- setdiff(names(DT), c("ID", "sex_Female", "age", "BMI", "age_c", "age2_c", variable_names))
 
-### Step 2: Clinical-trait associations ---------------------------------------
+### Step 2: Conventional liver MRI comparisons (Fig. 2c-d) ---------------------
+# These are the original descriptive comparisons, without covariate adjustment
+# or the clinical-trait outlier exclusion used in the regression analysis below.
+d_volume <- merge(DT, liver_dat[, .(ID, liver_volume)], by = "ID")
+pdf(file.path(work_dir, "Fig2c_liver_volume.pdf"), width = 4, height = 4)
+plot(d_volume$shape_SurfaceArea, d_volume$liver_volume,
+  xlab = "shape_SurfaceArea", ylab = "Liver volume", pch = 16, cex = 0.3,
+  col = rgb(0, 0, 0, 0.8),
+  xlim = c(10000, max(d_volume$shape_SurfaceArea - 800, na.rm = TRUE)),
+  ylim = c(0.7, 2.8))
+dev.off()
+
+d_fat <- merge(DT, liver_dat[, .(ID, liver_fat)], by = "ID")
+# Water/in-phase intensity contrast: 100 * (1 - mean_water / mean_inphase).
+intensity_contrast <- 100 * (d_fat$firstorder_Mean_inp - d_fat$firstorder_Mean) /
+  d_fat$firstorder_Mean_inp
+pdf(file.path(work_dir, "Fig2d_liver_fat.pdf"), width = 4, height = 4)
+plot(intensity_contrast, d_fat$liver_fat,
+  xlab = "100 * (1 - mean_water / mean_inphase)", ylab = "Liver fat (PDFF)",
+  pch = 16, cex = 0.5, col = rgb(0, 0, 0, 0.8), xlim = c(-10, 40), ylim = c(0, 40))
+abline(0, 1, col = "red")
+dev.off()
+
+
+### Step 3: Clinical-trait associations (Fig. 2e) ------------------------------
 is_continuous <- function(v) is.numeric(v) && length(unique(na.omit(v))) > 2
 # Apply the original outlier rule to continuous clinical traits.
 keep_by_median_mad <- function(x, k = 5) {
@@ -117,7 +142,7 @@ results_long[, DirCat := fifelse(Signif & Direction == "+", "pos", fifelse(Signi
 saveRDS(results_long, file.path(work_dir, "phe_corr_results_long.rds"))
 
 
-### Step 3: Plasma protein associations ---------------------------------------
+### Step 4: Plasma proteins (Fig. 2f; Supplementary Fig. S3) --------------------
 protein_dat <- readRDS(file.path(work_dir, "protein_dat.rds"))
 # The first two columns contain the identifier and metadata, not protein values.
 protein_names <- names(protein_dat)[3:ncol(protein_dat)]
@@ -195,8 +220,29 @@ results_prot_adjfat[, p_adj := p.adjust(p, method = "bonferroni")]
 saveRDS(results_prot, file.path(work_dir, "UKB_PPP_MRI.rds"))
 saveRDS(results_prot_adjfat, file.path(work_dir, "UKB_PPP_MRI_adjPDFF.rds"))
 
+# Supplementary Fig. S3: breadth and strongest association for each protein.
+prot_summary <- results_prot[, .(
+  min_p = min(p), n_sig = sum(p_adj < 0.05),
+  top_feat = Feature[which.min(p)], top_t = t[which.min(p)]
+), by = Variable]
+prot_summary[, neglog10p := -log10(min_p)]
 
-### Step 4: NMR metabolite associations ---------------------------------------
+# Fig. 2f: compare the number of significant features before/after PDFF adjustment.
+s1 <- results_prot[p_adj < 0.05, .(n_base = .N), by = Variable]
+s2 <- results_prot_adjfat[p_adj < 0.05, .(n_adjfat = .N), by = Variable]
+protein_comparison <- merge(s1, s2, by = "Variable", all = TRUE)
+protein_comparison[is.na(n_base), n_base := 0L]
+protein_comparison[is.na(n_adjfat), n_adjfat := 0L]
+protein_comparison[, dist_to_diag := n_base - n_adjfat]
+# The original labels prioritize proteins with at least ten base-model associations.
+near_diag <- head(protein_comparison[n_base >= 10][order(dist_to_diag)], 10)
+far_diag <- head(protein_comparison[n_base >= 10][order(-dist_to_diag)], 10)
+highlight <- rbind(near_diag[, Profile := "Preserved"], far_diag[, Profile := "Attenuated"])
+saveRDS(list(Association_summary = prot_summary, PDFF_comparison = protein_comparison,
+  Labels = highlight), file.path(work_dir, "MRI_protein_summary.rds"))
+
+
+### Step 5: NMR metabolites (Supplementary Fig. S3) ----------------------------
 metab_dat <- as.data.table(readRDS(file.path(work_dir, "metabolite_dat.rds")))
 # Use baseline NMR measurements only.
 metab_dat <- metab_dat[visit_index == 0]
@@ -278,13 +324,19 @@ results_metab_adjfat[, p_bonf := p.adjust(p, method = "bonferroni")]
 saveRDS(results_metab, file.path(work_dir, "UKB_NMR_MRI.rds"))
 saveRDS(results_metab_adjfat, file.path(work_dir, "UKB_NMR_MRI_adjPDFF.rds"))
 
+# Supplementary Fig. S3: summarize association breadth and minimum P per metabolite.
+metab_summary <- results_metab[, .(
+  min_p = min(p), n_sig_bonf = sum(p_bonf < 0.05),
+  top_feat = Feature[which.min(p)], top_t = t[which.min(p)]
+), by = Variable]
+metab_summary[, neglog10p := -log10(min_p)]
+saveRDS(metab_summary, file.path(work_dir, "MRI_metabolite_summary.rds"))
 
+### Step 6: BMI versus WHR (Supplementary Fig. S2) -----------------------------
 DT <- as.data.table(merged)
 if ("sex_Male" %in% names(DT)) DT[, sex_Male := NULL]
 if (!("age_c" %in% names(DT))) DT[, age_c := age - mean(age, na.rm = TRUE)]
 if (!("age2_c" %in% names(DT))) DT[, age2_c := age_c^2]
-
-### Step 5: WHR sensitivity analysis ------------------------------------------
 
 # Keep the outcomes and adjustment terms fixed, replacing BMI with WHR.
 DT_whr <- merge(DT[, !c("BMI"), with = FALSE], clinical_dat[, .(ID, WHR)], by = "ID", all.x = TRUE)
@@ -326,3 +378,8 @@ results_long_whr <- rbindlist(lapply(variable_names, function(vn) {
 
 # Save the sensitivity estimates for comparison with the main clinical results.
 saveRDS(results_long_whr, file = file.path(work_dir, "phe_corr_results_long_whr.rds"))
+
+# Match the same feature-trait pairs for the t-value comparison in Fig. S2.
+cmp <- merge(results_long[, .(Feature, Variable, t_bmi = t)],
+  results_long_whr[, .(Feature, Variable, t_whr = t)], by = c("Feature", "Variable"))
+saveRDS(cmp, file.path(work_dir, "MRI_BMI_WHR_comparison.rds"))
