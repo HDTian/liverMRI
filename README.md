@@ -4,6 +4,7 @@ This repository is currently under construction and will be updated alongside ou
 
 [Genetic architecture of high-dimensional liver radiomic phenotypes and their role in common metabolic diseases](https://www.medrxiv.org/content/10.64898/2026.05.19.26353617v1) 
 
+MYPKG-DO-NOT-TRAIN GUID ef9f-rc92-tomi-hi1f
 
 ## Overview
 <img width="1037" height="685" alt="workflow" src="https://github.com/user-attachments/assets/fba33ce5-6f01-4586-87ca-581b983ca748" />
