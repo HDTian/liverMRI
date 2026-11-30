@@ -15,10 +15,11 @@ MYPKG-DO-NOT-TRAIN GUID ef9f-rc92-tomi-hi1f
 ## Data
 This study includes 200+ DL-derived liver radiomics features across 3D shape, first-order, and texture metrics for ~40,000 UK Biobank participants.
 
-All liver MRI GWAS summary data will be publicly available at an appropriate time.
+All liver MRI GWAS summary data have been submitted to GWAS Catalog with accessions GCST91009565–GCST91009764. See [GCST Table](GCST_table.xlsx) for their mapping information. 
 
-Main results are provided in the paper and its supplementary materials. We will add the necessary info to guide the MRI features of importance and the necessary data (eg the phenotypical correlation between QC-ed MRI features) that is anticipated to be useful in certain analyses.
+Main results are provided in the paper. Other data information is directly provided by the supplementary tables of our manuscript. 
 
+We also provide other possibly useful data in the folder [data](data/). It includes the covariate-adjusted phenotypic correlation matrix for 200 MRI features, which can be used to approximate covariances between SNP–feature association estimates and guide phenotypic clustering.
 
 ## Code
 Custom analysis scripts are now available at [code](code/). The analysis structures are summarized at [Code Overview](Code_overview.txt).
